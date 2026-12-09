@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Un ramito para ti</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05060f; overflow: hidden;
+    font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
+  canvas { display: block; position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; }
+  #msg { position: fixed; left: 0; right: 0; text-align: center; color: #ffd9ec;
+    font-size: clamp(13px, 3.6vw, 18px); line-height: 1.5; padding: 0 7vw; white-space: pre-wrap;
+    text-shadow: 0 0 10px rgba(255, 111, 174, .55); pointer-events: none; }
+  #msg .para { color: #b9c8ff; font-size: .85em; display: block; margin-bottom: .2em; }
+  #msg .cursor { display: inline-block; animation: blink 1s steps(1) infinite; color: #ff9bc8; }
+  @keyframes blink { 50% { opacity: 0; } }
+  #pen { position: fixed; top: 12px; right: 12px; width: 38px; height: 38px; border-radius: 50%;
+    border: 1px solid #2a2f55; background: rgba(15, 18, 40, .7); color: #cfd8ff; font-size: 17px;
+    cursor: pointer; }
+  #panel { position: fixed; top: 58px; right: 12px; left: 12px; max-width: 340px; margin-left: auto;
+    background: rgba(12, 14, 32, .96); border: 1px solid #2a2f55; border-radius: 14px; padding: 14px;
+    color: #dfe5ff; font-size: 13px; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+  #panel[hidden] { display: none; }
+  #panel label { display: block; margin-bottom: 10px; }
+  #panel input, #panel textarea, #panel select { width: 100%; box-sizing: border-box; margin-top: 4px;
+    background: #070815; color: #fff; border: 1px solid #343a6b; border-radius: 8px; padding: 8px;
+    font: inherit; }
+  #panel .row { display: flex; gap: 8px; }
+  #panel button { flex: 1; padding: 9px; border-radius: 8px; border: 0; font: inherit; cursor: pointer;
+    background: #ff6fae; color: #1a0612; font-weight: 600; }
+  #panel button.sec { background: #2a2f55; color: #dfe5ff; }
+  #panel .nota { opacity: .65; font-size: 11px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="msg"></div>
+
+<button id="pen" aria-label="Personalizar mensaje">✎</button>
+<div id="panel" hidden>
+  <label>Para (opcional)
+    <input id="inPara" maxlength="40" placeholder="Nombre">
+  </label>
+  <label>Mensaje
+    <textarea id="inMsg" rows="3" maxlength="180"></textarea>
+  </label>
+  <label>Color de las flores
+    <select id="inColor">
+      <option value="azul">Azul</option>
+      <option value="rosa">Rosa</option>
+      <option value="rojo">Rojo</option>
+      <option value="morado">Morado</option>
+      <option value="girasol">Girasol</option>
+      <option value="mix">Mixto</option>
+    </select>
+  </label>
+  <div class="row">
+    <button id="apply">Aplicar</button>
+    <button id="copy" class="sec">Copiar enlace</button>
+  </div>
+  <input id="linkOut" readonly hidden>
+  <div class="nota">Toca las flores para volver a verlas crecer.</div>
+</div>
+
+<script>
+/* =========================================================
+   ✿ PERSONALIZA AQUÍ ✿
+   También puedes usar el enlace: ?para=Ana&msg=Te%20quiero&color=rosa
+   Colores: azul, rosa, rojo, morado, girasol, mix
+   ========================================================= */
+const CONFIG = {
+  para: "",
+  mensaje: "Un pequeño detalle para ti :3",
+  color: "azul",
+};
+
+/* ---------- leer parámetros del enlace ---------- */
+const qs = new URLSearchParams(location.search);
+if (qs.get("para") !== null) CONFIG.para = qs.get("para");
+if (qs.get("msg")) CONFIG.mensaje = qs.get("msg");
+if (qs.get("color")) CONFIG.color = qs.get("color");
+
+const PALETAS = {
+  azul:    { h: 215, s: 85, v: 14, centro: 48 },
+  rosa:    { h: 335, s: 80, v: 12, centro: 50 },
+  rojo:    { h: 355, s: 85, v: 8,  centro: 45 },
+  morado:  { h: 275, s: 70, v: 14, centro: 50 },
+  girasol: { h: 46,  s: 95, v: 6,  centro: 25 },
+};
+const MIX = ["azul", "rosa", "morado", "girasol", "rojo"];
+
+/* ---------- utilidades ---------- */
+function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0;
+  let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+  return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const norm = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0]/l, v[1]/l, v[2]/l]; };
+const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+
+/* ---------- tipos de punto: rampa de caracteres + color ---------- */
+const TIPOS = {
+  petalo: { ramp: ".:oO@",  s: 85, l0: 30, l1: 78, dos: true },
+  centro: { ramp: "*o@",    s: 95, l0: 45, l1: 68, dos: true },
+  hoja:   { ramp: ".-=+#",  h: 135, s: 45, l0: 20, l1: 55, dos: true },
+  cono:   { ramp: ".:=#%",  h: 30,  s: 55, l0: 22, l1: 62 },
+  liston: { ramp: "~=@",    h: 338, s: 80, l0: 45, l1: 78, dos: true },
+  tallo:  { ramp: "|",      h: 120, s: 45, l0: 25, l1: 48, dos: true },
+  bebe:   { ramp: ".+*",    h: 0,   s: 0,  l0: 70, l1: 100, dos: true },
+};
+
+let PTS = [];
+function build() {
+  const R = mulberry32(7);
+  const pts = [];
+  const add = (x, y, z, n, tipo, rank, extra = {}) =>
+    pts.push({ x, y, z, nx: n[0], ny: n[1], nz: n[2], tipo, rank, shade: 1, ...extra });
+
+  // Tallo
+  for (let y = 0.72; y <= 0.98; y += 0.018)
+    for (let k = 0; k < 4; k++) {
+      const a = k / 4 * Math.PI * 2;
+      add(Math.cos(a) * 0.025, y, Math.sin(a) * 0.025, [Math.cos(a), 0, Math.sin(a)], "tallo", (0.98 - y) * 0.4);
+    }
+
+  // Cono de papel
+  const NY = 34;
+  for (let i = 0; i <= NY; i++) {
+    const f = i / NY, y = 0.02 + 0.7 * f, r = 0.05 + 0.4 * (1 - f);
+    const nk = Math.round(80 * r / 0.45) + 8;
+    for (let k = 0; k < nk; k++) {
+      const a = k / nk * Math.PI * 2;
+      const fold = 0.65 + 0.35 * Math.cos(a * 9 + f * 2) ** 2;
+      add(r * Math.cos(a), y, r * Math.sin(a), norm([Math.cos(a), 0.45, Math.sin(a)]), "cono",
+          0.1 + 0.25 * (1 - f), { shade: fold });
+    }
+  }
+
+  // Listón con moño
+  const yL = 0.55, rL = 0.05 + 0.4 * (1 - (yL - 0.02) / 0.7) + 0.015;
+  for (let dy = -0.025; dy <= 0.026; dy += 0.0125)
+    for (let k = 0; k < 40; k++) {
+      const a = k / 40 * Math.PI * 2;
+      add(rL * Math.cos(a), yL + dy, rL * Math.sin(a), [Math.cos(a), 0, Math.sin(a)], "liston", 0.36);
+    }
+  for (const sgn of [-1, 1]) {
+    for (let k = 0; k < 26; k++) {
+      const a = k / 26 * Math.PI * 2;
+      add(sgn * (0.07 + 0.055 * Math.cos(a)), yL + 0.04 * Math.sin(a), -rL - 0.02, [0, 0, -1], "liston", 0.38);
+    }
+    for (let t = 0; t <= 1; t += 0.1)
+      add(sgn * 0.02 * (1 + t * 2), yL + 0.03 + t * 0.12, -rL - 0.02, [0, 0, -1], "liston", 0.38);
+  }
+
+  // Hojas
+  const NH = 9;
+  for (let i = 0; i < NH; i++) {
+    const a = i / NH * Math.PI * 2 + 0.2;
+    const base = [0.3 * Math.cos(a), -0.1, 0.3 * Math.sin(a)];
+    const dir = norm([Math.cos(a), -0.3, Math.sin(a)]);
+    const side = [-Math.sin(a), 0, Math.cos(a)];
+    const nrm = norm(cross(dir, side));
+    const L = 0.46 + R() * 0.1;
+    for (let t = 0; t <= 1.001; t += 1 / 30) {
+      const w = 0.1 * Math.sin(Math.PI * Math.pow(t, 0.8));
+      for (let s = -1; s <= 1.001; s += 0.25) {
+        add(base[0] + dir[0] * L * t + side[0] * w * s,
+            base[1] + dir[1] * L * t + 0.28 * t * t,
+            base[2] + dir[2] * L * t + side[2] * w * s,
+            nrm, "hoja", 0.34 + 0.14 * t + i * 0.008, { shade: Math.abs(s) < 0.1 ? 0.6 : 1 });
+      }
+    }
+  }
+
+  // Flores en forma de domo
+  const C = [0, -0.2, 0];
+  const defs = [{ phi: 0, a: 0, R: 0.55 }];
+  for (let i = 0; i < 5; i++) defs.push({ phi: 0.62, a: i / 5 * Math.PI * 2, R: 0.58 });
+  for (let i = 0; i < 7; i++) defs.push({ phi: 1.12, a: i / 7 * Math.PI * 2 + 0.3, R: 0.6 });
+  defs.reverse(); // las de abajo florecen primero
+
+  const nombre = PALETAS[CONFIG.color] ? CONFIG.color : (CONFIG.color === "mix" ? "mix" : "azul");
+  defs.forEach((d, idx) => {
+    const pal = PALETAS[nombre === "mix" ? MIX[idx % MIX.length] : nombre];
+    const pos = [C[0] + d.R * Math.sin(d.phi) * Math.cos(d.a),
+                 C[1] - d.R * Math.cos(d.phi),
+                 C[2] + d.R * Math.sin(d.phi) * Math.sin(d.a)];
+    const n = norm([pos[0] - C[0], pos[1] - C[1], pos[2] - C[2]]);
+    const up = Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+    const u = norm(cross(n, up)), v = cross(n, u);
+    const rf = 0.15 + R() * 0.04, petals = R() < 0.5 ? 5 : 6, rot = R() * 6.28;
+    const hue = pal.h + (R() - 0.5) * 2 * pal.v, lum = 0.8 + R() * 0.35;
+    const rank0 = 0.5 + 0.36 * idx / defs.length;
+    for (let ri = 1; ri <= 7; ri++) {
+      const rr = ri / 7;
+      for (let k = 0; k < 48; k++) {
+        const th = k / 48 * Math.PI * 2;
+        const shape = 0.3 + 0.7 * Math.pow(Math.abs(Math.cos(petals * (th + rot) / 2)), 1.1);
+        const r = rf * rr * shape, lift = rf * 0.4 * rr * rr;
+        add(pos[0] + u[0]*r*Math.cos(th) + v[0]*r*Math.sin(th) + n[0]*lift,
+            pos[1] + u[1]*r*Math.cos(th) + v[1]*r*Math.sin(th) + n[1]*lift,
+            pos[2] + u[2]*r*Math.cos(th) + v[2]*r*Math.sin(th) + n[2]*lift,
+            n, "petalo", rank0 + rr * 0.05, { h: hue, s: pal.s, shade: lum * (0.6 + 0.4 * (1 - rr * rr)) });
+      }
+    }
+    for (let k = 0; k < 34; k++) {
+      const q = norm([R() - .5, R() - .5, R() - .5]), rc = 0.22 * rf * Math.cbrt(R());
+      add(pos[0] + q[0]*rc + n[0]*0.06*rf, pos[1] + q[1]*rc + n[1]*0.06*rf, pos[2] + q[2]*rc + n[2]*0.06*rf,
+          n, "centro", rank0, { h: pal.centro });
+    }
+  });
+
+  // Florecitas blancas (nube)
+  for (let i = 0; i < 170; i++) {
+    const q = norm([R() - .5, -R() * 0.9 - 0.1, R() - .5]), rr = 0.5 + R() * 0.25;
+    const p = [C[0] + q[0]*rr, C[1] + q[1]*rr, C[2] + q[2]*rr];
+    if (p[1] > 0.02) continue;
+    add(p[0], p[1], p[2], q, "bebe", 0.86 + R() * 0.12);
+  }
+  PTS = pts;
+}
+
+/* ---------- lienzo y rejilla ---------- */
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+const msgEl = document.getElementById("msg");
+let W, H, DPR, fs, cw, ch, COLS, ROWS, S, cxCol, cyRow, zb, chr, col, stars, critterRow;
+const BG = "#05060f";
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  cv.width = W * DPR; cv.height = H * DPR;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  fs = clamp(Math.round(Math.min(W, H * 0.8) / 48), 8, 14);
+  ctx.font = `${fs}px ui-monospace, Menlo, Consolas, monospace`;
+  ctx.textBaseline = "top";
+  cw = ctx.measureText("M").width; ch = fs * 1.12;
+  COLS = Math.ceil(W / cw); ROWS = Math.ceil(H / ch);
+  S = Math.min(W * 0.46, H * 0.3);
+  const msgH = 90, critH = 4 * ch;
+  const total = 1.95 * S + critH + msgH;
+  const top = Math.max(16, (H - total) / 2);
+  const cyPx = top + 0.97 * S;
+  cxCol = W / 2 / cw; cyRow = cyPx / ch;
+  critterRow = Math.round((cyPx + 1.0 * S) / ch) + 1;
+  msgEl.style.top = ((critterRow + 4) * ch + 12) + "px";
+  zb = new Float32Array(COLS * ROWS); chr = new Array(COLS * ROWS); col = new Array(COLS * ROWS);
+  const R = mulberry32(99);
+  stars = Array.from({ length: Math.round(COLS * ROWS / 90) }, () => ({
+    i: Math.floor(R() * COLS * ROWS), p: R() * 6.28, sp: 0.5 + R() * 2 }));
+}
+
+/* ---------- colores en caché ---------- */
+const colorCache = new Map();
+function hsl(h, s, l, a = 1) {
+  const k = `${h | 0},${s | 0},${l | 0},${a}`;
+  let c = colorCache.get(k);
+  if (!c) { c = `hsla(${h | 0},${s | 0}%,${l | 0}%,${a})`; colorCache.set(k, c); }
+  return c;
+}
+
+function put(c, r, z, ch_, color) {
+  if (c < 0 || r < 0 || c >= COLS || r >= ROWS) return;
+  const i = r * COLS + c;
+  if (z < zb[i]) { zb[i] = z; chr[i] = ch_; col[i] = color; }
+}
+
+/* ---------- conejito y corazones (ASCII) ---------- */
+const CONEJO = ["  (\\_/)  ", " ( ^.^ ) ", "o(  <3 )o", "  (\")(\") "];
+const CONEJO_PARPADEO = " ( -.- ) ";
+const SPRITES = [["<3"], ["(\\/)", " \\/ "], [" _  _ ", "( \\/ )", " \\  / ", "  \\/  "]];
+let hearts = [];
+const L = norm([-0.35, -0.55, -0.75]);
+
+/* ---------- animación ---------- */
+const GROW_MS = 5200;
+let start = performance.now(), typed = 0, lastType = 0, lastHeart = 0;
+
+function frame(now) {
+  const t = now / 1000;
+  const g = Math.min(1, (now - start) / GROW_MS);
+  zb.fill(Infinity); chr.fill(undefined);
+
+  // estrellas de fondo
+  for (const s of stars) {
+    const tw = 0.5 + 0.5 * Math.sin(t * s.sp + s.p);
+    if (tw < 0.25) continue;
+    put(s.i % COLS, (s.i / COLS) | 0, 1e9, tw > 0.85 ? "+" : ".", hsl(230, 40, 40 + tw * 45));
+  }
+
+  // bouquet 3D
+  const A = t * 0.3, T = 0.24 + 0.04 * Math.sin(t * 0.7);
+  const cA = Math.cos(A), sA = Math.sin(A), cT = Math.cos(T), sT = Math.sin(T);
+  for (const p of PTS) {
+    if (g < p.rank) continue;
+    const x1 = p.x * cA + p.z * sA, z1 = -p.x * sA + p.z * cA;
+    const y2 = p.y * cT - z1 * sT, z2 = p.y * sT + z1 * cT;
+    const nx1 = p.nx * cA + p.nz * sA, nz1 = -p.nx * sA + p.nz * cA;
+    const ny2 = p.ny * cT - nz1 * sT, nz2 = p.ny * sT + nz1 * cT;
+    const k = 3 / (3 + z2);
+    const c = Math.round(cxCol + x1 * S * k / cw), r = Math.round(cyRow + y2 * S * k / ch);
+    const tp = TIPOS[p.tipo];
+    let lam = nx1 * L[0] + ny2 * L[1] + nz2 * L[2];
+    lam = tp.dos ? Math.abs(lam) : Math.max(0.12, lam);
+    let b = clamp((0.25 + 0.75 * lam) * p.shade * (0.95 - 0.3 * z2), 0, 1);
+    const appear = (g - p.rank) / 0.05;
+    let chChar = tp.ramp[Math.min(tp.ramp.length - 1, (b * tp.ramp.length) | 0)];
+    if (appear < 1) { chChar = "."; b *= appear; }
+    const h = p.h ?? tp.h, s = p.s ?? tp.s;
+    put(c, r, z2, chChar, hsl(h, s, tp.l0 + b * (tp.l1 - tp.l0)));
+  }
+
+  // destellos girando alrededor
+  if (g > 0.9) {
+    for (let i = 0; i < 36; i++) {
+      const ph = i * 2.4 + t * (0.25 + (i % 5) * 0.05), rr = 0.78 + (i % 7) * 0.03;
+      const y = -0.9 + (i * 0.37) % 1.8;
+      const x = Math.cos(ph) * rr, z = Math.sin(ph) * rr;
+      const x1 = x * cA + z * sA, z1 = -x * sA + z * cA, z2 = y * sT + z1 * cT, y2 = y * cT - z1 * sT;
+      const k = 3 / (3 + z2), tw = 0.5 + 0.5 * Math.sin(t * 3 + i);
+      put(Math.round(cxCol + x1 * S * k / cw), Math.round(cyRow + y2 * S * k / ch), z2,
+          tw > 0.7 ? "*" : "+", hsl(48, 90, 55 + tw * 35));
+    }
+  }
+
+  // conejito
+  const blink = (t % 4) < 0.15;
+  const cc = Math.round(cxCol - CONEJO[0].length / 2);
+  CONEJO.forEach((line, li) => {
+    const l = li === 1 && blink ? CONEJO_PARPADEO : line;
+    for (let j = 0; j < l.length; j++) {
+      if (l[j] === " ") continue;
+      const heart = li === 2 && (j === 4 || j === 5);
+      put(cc + j, critterRow + li, -10, l[j], heart ? hsl(340, 90, 70) : hsl(260, 60, 92));
+    }
+  });
+
+  // corazones flotando
+  if (now - lastHeart > 650 && hearts.length < 16) {
+    lastHeart = now;
+    hearts.push({ x: Math.random() * COLS, y: ROWS + 4, vy: 1.6 + Math.random() * 2.5,
+      ph: Math.random() * 6.28, h: 320 + Math.random() * 30,
+      sp: SPRITES[Math.random() < 0.5 ? 0 : Math.random() < 0.6 ? 1 : 2] });
+  }
+  hearts = hearts.filter(hh => hh.y > -6);
+  for (const hh of hearts) {
+    hh.y -= hh.vy / 60;
+    const x = Math.round(hh.x + Math.sin(t * 1.2 + hh.ph) * 1.5), y = Math.round(hh.y);
+    const fade = clamp(hh.y / ROWS * 1.4, 0, 1);
+    hh.sp.forEach((line, li) => {
+      for (let j = 0; j < line.length; j++)
+        if (line[j] !== " ") put(x + j, y + li, 1e8, line[j], hsl(hh.h, 85, 72, (0.25 + 0.55 * fade).toFixed(2)));
+    });
+  }
+
+  // dibujar
+  ctx.fillStyle = BG; ctx.fillRect(0, 0, W, H);
+  for (let i = 0; i < chr.length; i++) {
+    if (!chr[i]) continue;
+    ctx.fillStyle = col[i];
+    ctx.fillText(chr[i], (i % COLS) * cw, ((i / COLS) | 0) * ch);
+  }
+
+  // mensaje con efecto máquina de escribir
+  if (g >= 1 && typed < CONFIG.mensaje.length && now - lastType > 55) {
+    typed++; lastType = now; renderMsg();
+  }
+  requestAnimationFrame(frame);
+}
+
+function esc(s) { return s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function renderMsg() {
+  const chars = Array.from(CONFIG.mensaje);
+  const para = CONFIG.para ? `<span class="para">para ${esc(CONFIG.para)} ♡</span>` : "";
+  msgEl.innerHTML = (typed > 0 ? para : "") + esc(chars.slice(0, typed).join("")) + '<span class="cursor">▌</span>';
+}
+
+function replay() { start = performance.now(); typed = 0; msgEl.innerHTML = ""; }
+
+/* ---------- panel de edición ---------- */
+const $ = id => document.getElementById(id);
+$("pen").onclick = () => {
+  $("inPara").value = CONFIG.para; $("inMsg").value = CONFIG.mensaje; $("inColor").value = CONFIG.color;
+  $("panel").hidden = !$("panel").hidden;
+};
+$("apply").onclick = () => {
+  CONFIG.para = $("inPara").value.trim();
+  CONFIG.mensaje = $("inMsg").value.trim() || "Un pequeño detalle para ti :3";
+  CONFIG.color = $("inColor").value;
+  build(); replay(); $("panel").hidden = true;
+};
+$("copy").onclick = async () => {
+  const u = new URL(location.href);
+  u.search = "";
+  if ($("inPara").value.trim()) u.searchParams.set("para", $("inPara").value.trim());
+  u.searchParams.set("msg", $("inMsg").value.trim() || CONFIG.mensaje);
+  u.searchParams.set("color", $("inColor").value);
+  const out = $("linkOut"); out.value = u.toString(); out.hidden = false; out.select();
+  try { await navigator.clipboard.writeText(u.toString()); $("copy").textContent = "¡Copiado!"; }
+  catch (e) { $("copy").textContent = "Cópialo de abajo"; }
+  setTimeout(() => $("copy").textContent = "Copiar enlace", 1800);
+};
+cv.addEventListener("click", () => { if ($("panel").hidden) replay(); else $("panel").hidden = true; });
+
+addEventListener("resize", resize);
+build(); resize(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
